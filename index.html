@@ -47,10 +47,32 @@ button:disabled{opacity:.4;cursor:default}
 .win{font-size:1.5rem;margin:6px 0 12px}
 .mine{outline:2px solid var(--gold);outline-offset:2px}
 .hbtn{padding:6px 12px!important;font-size:.95rem!important}
+body.scr{background:var(--card)}
+body.scr main{max-width:none;padding:0}
+.s{min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:2vh 4vw;text-align:center;position:relative;overflow:hidden}
+.s .sb{max-height:20vh;width:auto;max-width:92vw;mix-blend-mode:multiply}
+.s .sq{font-size:clamp(2rem,5.2vw,5.5rem);line-height:1.15;font-weight:600;margin:2vh 0}
+.s .sn{font-size:clamp(1.2rem,2.2vw,2.2rem);color:var(--muted);font-style:italic}
+.s .big{font-size:clamp(3rem,10vw,10rem);font-weight:600;line-height:1}
+.s .pills{display:flex;gap:3vw;margin-top:3vh;justify-content:center}
+.s .pill{color:#fff;border-radius:999px;padding:1.2vh 3.5vw;font-size:clamp(1.6rem,4vw,4rem);font-weight:600}
+.s .bars{width:min(1100px,88vw);text-align:left;margin-top:2vh}
+.s .brow{margin:2.4vh 0}
+.s .blab{display:flex;justify-content:space-between;font-size:clamp(1.6rem,3.4vw,3.4rem);margin-bottom:1vh}
+.s .btr{height:5.5vh;border-radius:3vh;background:#eeecd6;overflow:hidden}
+.s .btr i{display:block;height:100%}
+.s .good{outline:5px solid var(--gold);outline-offset:6px;border-radius:3vh}
+.s .qr{position:fixed;right:2.5vw;bottom:3vh;width:15vh;height:15vh;image-rendering:pixelated;background:#fff;padding:.8vh;border-radius:8px}
+.s .qrbig{width:36vh;height:36vh;image-rendering:pixelated;background:#fff;padding:1.2vh;border-radius:12px;margin-top:2vh}
+.s .sr{display:flex;justify-content:space-between;gap:4vw;width:min(1000px,88vw);font-size:clamp(1.5rem,3.2vw,3.2rem);padding:1.2vh 2vw;margin:.8vh 0;background:#fff;border:1px solid var(--line);border-radius:14px}
+.s .sr.w{background:var(--gold);font-weight:600;font-size:clamp(2rem,4.4vw,4.6rem)}
+.cf{position:absolute;top:-8vh;font-size:clamp(1.5rem,3vw,3rem);animation:fall 5s linear infinite}
+@keyframes fall{to{transform:translateY(115vh) rotate(540deg)}}
 </style>
 </head>
 <body>
 <main id="app"><p class="msg">Chargement…</p></main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
 <script>
 function fatal(m){document.getElementById("app").innerHTML='<p class="msg" style="padding:24px;text-align:left">⚠ '+String(m).replace(/&/g,"&amp;").replace(/</g,"&lt;")+'</p>';}
@@ -73,7 +95,7 @@ if (typeof supabase === "undefined") fatal("La bibliothèque Supabase n’a pas 
 if (SUPABASE_URL.includes("COLLE_ICI") || SUPABASE_KEY.includes("COLLE_ICI")) fatal("URL ou clé Supabase non renseignée dans index.html.");
 if (!/^https:\/\/[a-z0-9-]+\.supabase\.co\/?$/.test(SUPABASE_URL.trim())) fatal("L’URL Supabase semble incorrecte : " + SUPABASE_URL + " (attendu : https://xxxxx.supabase.co)");
 const sb = supabase.createClient(SUPABASE_URL.trim().replace(/\/$/, ""), SUPABASE_KEY.trim());
-const isAdmin = location.hash === "#admin";
+const isAdmin = location.hash === "#admin", isScreen = location.hash === "#ecran";
 addEventListener("hashchange", () => location.reload());
 const ls = { get: k => { try { return localStorage.getItem(k) || ""; } catch (e) { return ""; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} } };
 let pw = ""; try { pw = sessionStorage.getItem("qpw") || ""; } catch (e) {}
@@ -86,7 +108,7 @@ const nm = c => esc(NAMES[c] || "");
 const fmt = x => x.toFixed(1).replace(".", ",");
 
 async function syncPlayer() {
-  if (isAdmin || !tbl || !state || synced === state.current_q) return;
+  if (isAdmin || isScreen || !tbl || !state || synced === state.current_q) return;
   synced = state.current_q;
   await sb.from("players").upsert({ voter_id: voter, tbl: parseInt(tbl, 10) }, { onConflict: "voter_id" });
 }
@@ -114,8 +136,11 @@ async function loadState() {
   if (error) { fatal("Supabase refuse la lecture : " + error.message + (error.code ? " (code " + error.code + ")" : "")); return; }
   if (!data) { fatal("La table quiz_state est vide ou introuvable : relance le script SQL."); return; }
   if (!state || state.current_q !== data.current_q) rows = [];
+  const wasFinal = !!(state && state.show_final);
   state = data;
+  if (!state.show_final) window._see = false;
   await Promise.all([loadVotes(), state.show_final ? loadBoard() : 0, loadAdminAnswers(), syncPlayer()]);
+  if (state.show_final && !wasFinal) startReveal();
   render();
 }
 let t = null;
@@ -139,6 +164,7 @@ function boardHTML() {
 }
 
 function render() {
+  if (isScreen) return renderScreen();
   const top = `<img class="ban" src="${IMG_TOP}" alt=""><div class="panel"><h1>Le Quiz</h1><div class="date">08.05.2027</div><div class="orn">❦</div>`;
   const bot = `</div><img class="foot" src="${IMG_BOT}" alt="">`;
   if (!state) { app.innerHTML = top + '<p class="msg">Chargement…</p>' + bot; return; }
@@ -167,6 +193,10 @@ function render() {
       ${ca ? "" : '<span class="count">(non définie)</span>'}</div>${err ? `<p class="msg">${esc(err)}</p>` : ""}</div>`;
   }
   if (state.show_final) {
+    if (!isAdmin && !window._see) {
+      app.innerHTML = h + '<div class="q">🏆 Le classement est révélé sur l’écran !</div><p class="msg">Regardez bien… suspense.</p><button class="link" data-a="seefinal">Voir le classement ici</button>' + bot;
+      return;
+    }
     app.innerHTML = h + '<div class="q">Classement des tables</div>' + boardHTML() + bot;
     return;
   }
@@ -220,6 +250,7 @@ app.addEventListener("click", async ev => {
   if (b.dataset.v) return vote(b.dataset.v);
   if (b.dataset.ans && isAdmin) return admin("admin_set_answer", { p_q: state.current_q, p_choice: b.dataset.ans });
   const a = b.dataset.a; if (!a) return;
+  if (a === "seefinal") { window._see = true; return render(); }
   if (a === "savetbl") return saveTable();
   if (a === "chtbl") { editTbl = true; return render(); }
   if (a === "login") {
@@ -240,6 +271,68 @@ app.addEventListener("click", async ev => {
     window._rc = false; admin("admin_reset", {});
   }
 });
+
+let cd = 0, rv = 0, rvT = null, lastScr = "", qrImg = null;
+function startReveal() {
+  clearTimeout(rvT); cd = 3; rv = 0; render();
+  const step = () => {
+    const n = Math.min(8, board.length);
+    if (cd > 0) { cd--; render(); rvT = setTimeout(step, 1000); }
+    else if (rv < n) { rv++; render(); rvT = setTimeout(step, rv === n - 1 ? 4000 : 2200); }
+  };
+  rvT = setTimeout(step, 1000);
+}
+function qrSrc() {
+  if (qrImg === null) {
+    qrImg = "";
+    try { if (typeof qrcode !== "undefined") { const o = qrcode(0, "M"); o.addData(location.href.split("#")[0]); o.make(); qrImg = o.createDataURL(8, 2); } } catch (x) {}
+  }
+  return qrImg;
+}
+function scr(h) { if (h !== lastScr) { lastScr = h; app.innerHTML = h; } }
+function renderScreen() {
+  document.body.classList.add("scr");
+  if (!state) { scr('<div class="s"><div class="sq">Chargement…</div></div>'); return; }
+  const q = Math.min(Math.max(state.current_q, 0), QS.length - 1);
+  const e = rows.filter(r => r.choice === "elle").length, l = rows.filter(r => r.choice === "lui").length, tot = e + l;
+  const url = esc(location.host + location.pathname.replace(/index\.html$/, ""));
+  const qr = qrSrc();
+  const smallQr = qr ? `<img class="qr" src="${qr}" alt="QR code">` : "";
+  const head = `<div class="sn">Question ${q + 1} / ${QS.length}</div><div class="sq">${esc(QS[q])}</div>`;
+  const pills = `<div class="pills"><span class="pill" style="background:var(--elle)">${nm("elle")}</span><span class="pill" style="background:var(--lui)">${nm("lui")}</span></div>`;
+  if (state.show_final) {
+    const n = Math.min(8, board.length);
+    if (!n) { scr('<div class="s"><div class="sq">Classement des tables</div><div class="sn">Aucun score pour le moment.</div></div>'); return; }
+    if (cd > 0) { scr(`<div class="s"><div class="sn">Et la table gagnante est…</div><div class="big">${cd}</div></div>`); return; }
+    let h = '<div class="s"><div class="sn" style="margin-bottom:2vh">Classement des tables</div>';
+    board.slice(n - rv, n).forEach((r, k) => {
+      const rank = n - rv + k + 1;
+      h += `<div class="sr ${rank === 1 ? "w" : ""}"><span>${rank === 1 ? "🏆 " : ""}${rank}. Table ${esc(r.tbl)}</span><span>${fmt(r.avg)} pts · ${r.n} pers.</span></div>`;
+    });
+    if (rv === n) {
+      h += `<div class="sq">Bravo à la table ${esc(board[0].tbl)} !</div>`;
+      for (let i = 0; i < 30; i++) h += `<span class="cf" style="left:${(i * 37) % 100}%;animation-delay:${(i % 10) * 0.45}s">${["🎉", "✨", "🌼", "💐"][i % 4]}</span>`;
+    }
+    scr(h + "</div>"); return;
+  }
+  if (state.reveal) {
+    const pe = tot ? Math.round(e / tot * 100) : 0, pl = tot ? 100 - pe : 0;
+    scr(`<div class="s">${head}<div class="bars">
+      <div class="brow"><div class="blab"><span>${nm("elle")}</span><span>${pe}% · ${e}</span></div><div class="btr ${ans === "elle" ? "good" : ""}"><i style="width:${pe}%;background:var(--elle)"></i></div></div>
+      <div class="brow"><div class="blab"><span>${nm("lui")}</span><span>${pl}% · ${l}</span></div><div class="btr ${ans === "lui" ? "good" : ""}"><i style="width:${pl}%;background:var(--lui)"></i></div></div></div>
+      ${ans ? `<div class="sq">✓ Bonne réponse : ${nm(ans)}</div>` : ""}${smallQr}</div>`);
+    return;
+  }
+  if (!state.is_open && !rows.length && state.current_q === 0) {
+    scr(`<div class="s"><img class="sb" src="${IMG_TOP}" alt=""><div class="sq">Le quiz va commencer !</div><div class="sn">Scannez le QR code pour jouer</div>${qr ? `<img class="qrbig" src="${qr}" alt="QR code">` : ""}<div class="sn" style="margin-top:2vh">${url}</div></div>`);
+    return;
+  }
+  if (state.is_open) {
+    scr(`<div class="s">${head}${pills}<div class="sn" style="margin-top:4vh">${tot} vote${tot > 1 ? "s" : ""}</div>${smallQr}</div>`);
+    return;
+  }
+  scr(`<div class="s">${head}<div class="sn">Les votes sont clos… résultats dans un instant</div>${smallQr}</div>`);
+}
 
 render();
 loadState();
