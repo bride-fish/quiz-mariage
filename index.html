@@ -41,6 +41,13 @@ button:disabled{opacity:.4;cursor:default}
 .host button.on{background:#5c8a3c}
 .host button.danger{background:#a8432f}
 .count{color:var(--muted);font-size:1rem;margin-top:14px;font-style:italic}
+.link{background:none;color:var(--muted);padding:6px;font-size:1rem;box-shadow:none;border-radius:0;text-decoration:underline;font-weight:400}
+.tin{font:inherit;font-size:2rem;text-align:center;width:6em;padding:10px;border-radius:12px;border:1px solid var(--line);background:#fff;color:var(--fg)}
+.go{background:var(--fg);border-radius:12px;padding:14px 26px;font-size:1.3rem;margin-top:14px}
+.ans{margin-top:14px;font-size:1.25rem}
+.win{font-size:1.5rem;margin:6px 0 12px}
+.mine{outline:2px solid var(--gold);outline-offset:2px}
+.hbtn{padding:6px 12px!important;font-size:.95rem!important}
 </style>
 </head>
 <body>
@@ -51,8 +58,8 @@ function fatal(m){document.getElementById("app").innerHTML='<p class="msg" style
 addEventListener("error",e=>fatal("Erreur : "+e.message));
 addEventListener("unhandledrejection",e=>fatal("Erreur : "+((e.reason&&e.reason.message)||e.reason)));
 // ====== À PERSONNALISER ======
-const SUPABASE_URL = "https://bcmjukxvocatxzhtvrry.supabase.co";      // Supabase > Project Settings > API > Project URL
-const SUPABASE_KEY = "sb_publishable_DFEeb2NZ_uuvyC8RnSJ2Wg_UNcXf_tg";  // même page : clé « anon public »
+const SUPABASE_URL = "https://bcmjukxvocatxzhtvrry.supabase.co";
+const SUPABASE_KEY = "sb_publishable_DFEeb2NZ_uuvyC8RnSJ2Wg_UNcXf_tg";
 const NAMES = { elle: "Elle", lui: "Lui" };
 const QS = [
   "Qui est arrivé en retard à leur premier rendez-vous ?",
@@ -69,26 +76,47 @@ if (!/^https:\/\/[a-z0-9-]+\.supabase\.co\/?$/.test(SUPABASE_URL.trim())) fatal(
 const sb = supabase.createClient(SUPABASE_URL.trim().replace(/\/$/, ""), SUPABASE_KEY.trim());
 const isAdmin = location.hash === "#admin";
 addEventListener("hashchange", () => location.reload());
+const ls = { get: k => { try { return localStorage.getItem(k) || ""; } catch (e) { return ""; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} } };
 let pw = ""; try { pw = sessionStorage.getItem("qpw") || ""; } catch (e) {}
-let voter = "";
-try { voter = localStorage.getItem("voter") || ""; } catch (e) {}
-if (!voter) {
-  voter = (crypto.randomUUID ? crypto.randomUUID() : Date.now() + "-" + Math.random().toString(36).slice(2));
-  try { localStorage.setItem("voter", voter); } catch (e) {}
-}
-let state = null, rows = [], err = "";
+let voter = ls.get("voter");
+if (!voter) { voter = crypto.randomUUID ? crypto.randomUUID() : Date.now() + "-" + Math.random().toString(36).slice(2); ls.set("voter", voter); }
+let tbl = ls.get("tbl"), editTbl = false;
+let state = null, rows = [], ans = null, adminAns = {}, board = [], err = "", synced = -1;
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+const nm = c => esc(NAMES[c] || "");
+const fmt = x => x.toFixed(1).replace(".", ",");
 
+async function syncPlayer() {
+  if (isAdmin || !tbl || !state || synced === state.current_q) return;
+  synced = state.current_q;
+  await sb.from("players").upsert({ voter_id: voter, tbl: parseInt(tbl, 10) }, { onConflict: "voter_id" });
+}
 async function loadVotes() {
   if (!state) return;
-  const { data } = await sb.from("votes").select("voter_id,choice").eq("q", state.current_q);
-  rows = data || [];
+  const q = state.current_q;
+  const [v, a] = await Promise.all([
+    sb.from("votes").select("voter_id,choice").eq("q", q),
+    isAdmin ? Promise.resolve({ data: null }) : sb.from("answers").select("choice").eq("q", q).maybeSingle()
+  ]);
+  rows = v.data || []; ans = a.data ? a.data.choice : null;
+}
+async function loadBoard() {
+  const { data } = await sb.rpc("leaderboard");
+  board = (data || []).map(r => ({ tbl: r.tbl, n: Number(r.joueurs), pts: Number(r.points), avg: Number(r.joueurs) ? Number(r.points) / Number(r.joueurs) : 0 }))
+    .sort((a, b) => b.avg - a.avg || b.pts - a.pts);
+}
+async function loadAdminAnswers() {
+  if (!isAdmin || !pw) return;
+  const { data } = await sb.rpc("admin_get_answers", { p_pw: pw });
+  adminAns = {}; (data || []).forEach(r => { adminAns[r.q] = r.choice; });
 }
 async function loadState() {
   const { data, error } = await sb.from("quiz_state").select("*").eq("id", 1).maybeSingle();
   if (error) { fatal("Supabase refuse la lecture : " + error.message + (error.code ? " (code " + error.code + ")" : "")); return; }
   if (!data) { fatal("La table quiz_state est vide ou introuvable : relance le script SQL."); return; }
-  if (data) { const changed = !state || state.current_q !== data.current_q; state = data; if (changed) rows = []; await loadVotes(); }
+  if (!state || state.current_q !== data.current_q) rows = [];
+  state = data;
+  await Promise.all([loadVotes(), state.show_final ? loadBoard() : 0, loadAdminAnswers(), syncPlayer()]);
   render();
 }
 let t = null;
@@ -98,8 +126,17 @@ function resultsHTML() {
   const e = rows.filter(r => r.choice === "elle").length, l = rows.filter(r => r.choice === "lui").length, tot = e + l;
   const pe = tot ? Math.round(e / tot * 100) : 0, pl = tot ? 100 - pe : 0;
   return `<div class="res">
-    <div class="row"><div class="lab"><span>${esc(NAMES.elle)}</span><span>${pe}% · ${e}</span></div><div class="bar"><i style="width:${pe}%;background:var(--elle)"></i></div></div>
-    <div class="row"><div class="lab"><span>${esc(NAMES.lui)}</span><span>${pl}% · ${l}</span></div><div class="bar"><i style="width:${pl}%;background:var(--lui)"></i></div></div></div>`;
+    <div class="row"><div class="lab"><span>${nm("elle")}</span><span>${pe}% · ${e}</span></div><div class="bar"><i style="width:${pe}%;background:var(--elle)"></i></div></div>
+    <div class="row"><div class="lab"><span>${nm("lui")}</span><span>${pl}% · ${l}</span></div><div class="bar"><i style="width:${pl}%;background:var(--lui)"></i></div></div></div>`;
+}
+function boardHTML() {
+  if (!board.length) return '<p class="msg">Aucun score pour le moment.</p>';
+  const max = Math.max(board[0].avg, 0.0001);
+  let h = `<div class="win">🏆 Table ${esc(board[0].tbl)} gagne !</div><div class="res">`;
+  board.slice(0, 8).forEach((r, i) => {
+    h += `<div class="row ${String(r.tbl) === tbl ? "mine" : ""}"><div class="lab"><span style="white-space:nowrap">${i + 1}. Table ${esc(r.tbl)}</span><span style="text-align:right">${fmt(r.avg)} pts · ${r.n} pers.</span></div><div class="bar"><i style="width:${Math.round(r.avg / max * 100)}%;background:${i === 0 ? "var(--gold)" : "var(--lui)"}"></i></div></div>`;
+  });
+  return h + "</div>";
 }
 
 function render() {
@@ -110,28 +147,44 @@ function render() {
     app.innerHTML = top + `<div class="host"><b>Espace des mariés</b><div class="btns"><input id="pw" type="password" placeholder="Mot de passe" style="font:inherit;padding:9px;border-radius:10px;border:1px solid var(--line)"><button data-a="login">Entrer</button></div>${err ? `<p class="msg">${esc(err)}</p>` : ""}</div>` + bot;
     return;
   }
+  if (!isAdmin && (!tbl || editTbl)) {
+    app.innerHTML = top + `<div class="q">À quelle table êtes-vous ?</div><input id="tin" class="tin" type="number" inputmode="numeric" min="1" max="200" placeholder="N°" value="${esc(tbl)}"><div><button class="go" data-a="savetbl">Valider</button></div>${err ? `<p class="msg">${esc(err)}</p>` : ""}` + bot;
+    return;
+  }
   const q = Math.min(Math.max(state.current_q, 0), QS.length - 1);
   const mine = (rows.find(r => r.voter_id === voter) || {}).choice;
   let h = top;
   if (isAdmin) {
+    const ca = adminAns[q];
     h += `<div class="host"><b>Panneau des mariés</b><div class="btns">
       <button data-a="prev">◀ Précédente</button><button data-a="next">Suivante ▶</button>
       <button data-a="open" class="${state.is_open ? "on" : ""}">${state.is_open ? "Votes ouverts" : "Votes fermés"}</button>
       <button data-a="reveal" class="${state.reveal ? "on" : ""}">${state.reveal ? "Résultats visibles" : "Résultats masqués"}</button>
-      <button data-a="reset" class="danger">${window._rc ? "Confirmer la remise à zéro" : "Remettre à zéro"}</button></div>${err ? `<p class="msg">${esc(err)}</p>` : ""}</div>`;
+      <button data-a="final" class="${state.show_final ? "on" : ""}">${state.show_final ? "Classement affiché" : "Classement final"}</button>
+      <button data-a="reset" class="danger">${window._rc ? "Confirmer la remise à zéro" : "Remettre à zéro"}</button></div>
+      <div class="btns" style="margin-top:12px"><span>Bonne réponse :</span>
+      <button class="hbtn ${ca === "elle" ? "on" : ""}" data-ans="elle">${nm("elle")}</button>
+      <button class="hbtn ${ca === "lui" ? "on" : ""}" data-ans="lui">${nm("lui")}</button>
+      ${ca ? "" : '<span class="count">(non définie)</span>'}</div>${err ? `<p class="msg">${esc(err)}</p>` : ""}</div>`;
+  }
+  if (state.show_final) {
+    app.innerHTML = h + '<div class="q">Classement des tables</div>' + boardHTML() + bot;
+    return;
   }
   h += `<div class="num">Question ${q + 1} / ${QS.length}</div><div class="q">${esc(QS[q])}</div>`;
   if (!isAdmin) {
     const dis = state.is_open ? "" : "disabled";
     h += `<div class="choices">
-      <button class="elle ${mine === "elle" ? "picked" : ""}" data-v="elle" ${dis}>${esc(NAMES.elle)}</button>
-      <button class="lui ${mine === "lui" ? "picked" : ""}" data-v="lui" ${dis}>${esc(NAMES.lui)}</button></div>`;
+      <button class="elle ${mine === "elle" ? "picked" : ""}" data-v="elle" ${dis}>${nm("elle")}</button>
+      <button class="lui ${mine === "lui" ? "picked" : ""}" data-v="lui" ${dis}>${nm("lui")}</button></div>`;
     if (!state.is_open && !mine) h += '<p class="msg">Les votes sont fermés pour le moment…</p>';
     else if (mine && !state.reveal) h += '<p class="msg">Vote enregistré ✓ Suspense avant les résultats…</p>';
     if (err) h += `<p class="msg">${esc(err)}</p>`;
   }
   if (isAdmin || state.reveal) h += resultsHTML();
+  if (!isAdmin && state.reveal && ans) h += `<div class="ans">Bonne réponse : <b>${nm(ans)}</b> ${mine ? (mine === ans ? "✓" : "✗") : ""}</div>`;
   h += `<div class="count">${rows.length} vote${rows.length > 1 ? "s" : ""} pour cette question</div>`;
+  if (!isAdmin) h += `<button class="link" data-a="chtbl">Table ${esc(tbl)} · changer</button>`;
   app.innerHTML = h + bot;
 }
 
@@ -139,36 +192,50 @@ async function admin(fn, args) {
   err = "";
   const { error } = await sb.rpc(fn, Object.assign({ p_pw: pw }, args));
   if (error) {
-    err = error.message.includes("mot de passe") ? "Mot de passe incorrect." : "Erreur, réessaie.";
+    err = error.message.includes("mot de passe") ? "Mot de passe incorrect." : "Erreur : " + error.message;
     if (err.startsWith("Mot")) { pw = ""; try { sessionStorage.removeItem("qpw"); } catch (e) {} }
   }
   await loadState();
 }
+const setS = p => { const s = Object.assign({}, state, p); return admin("admin_set_state", { p_q: s.current_q, p_open: s.is_open, p_reveal: s.reveal, p_final: s.show_final }); };
 async function vote(choice) {
   if (!state || !state.is_open) return;
   err = "";
   const q = state.current_q;
   rows = rows.filter(r => r.voter_id !== voter).concat({ voter_id: voter, choice });
   render();
+  await syncPlayer();
   const { error } = await sb.from("votes").upsert({ voter_id: voter, q, choice }, { onConflict: "voter_id,q" });
   if (error) { err = "Vote non enregistré, réessaie."; await loadVotes(); render(); }
+}
+async function saveTable() {
+  const n = parseInt(document.getElementById("tin").value, 10);
+  if (!(n >= 1 && n <= 200)) { err = "Entre un numéro de table entre 1 et 200."; render(); return; }
+  const { error } = await sb.from("players").upsert({ voter_id: voter, tbl: n }, { onConflict: "voter_id" });
+  if (error) { err = "Enregistrement impossible, réessaie."; render(); return; }
+  err = ""; tbl = String(n); ls.set("tbl", tbl); editTbl = false; synced = state ? state.current_q : -1;
+  render();
 }
 app.addEventListener("click", async ev => {
   const b = ev.target.closest("button"); if (!b || b.disabled) return;
   if (b.dataset.v) return vote(b.dataset.v);
+  if (b.dataset.ans && isAdmin) return admin("admin_set_answer", { p_q: state.current_q, p_choice: b.dataset.ans });
   const a = b.dataset.a; if (!a) return;
+  if (a === "savetbl") return saveTable();
+  if (a === "chtbl") { editTbl = true; return render(); }
   if (a === "login") {
     pw = document.getElementById("pw").value;
     try { sessionStorage.setItem("qpw", pw); } catch (e) {}
-    return admin("admin_set_state", { p_q: state.current_q, p_open: state.is_open, p_reveal: state.reveal });
+    return setS({});
   }
   if (!isAdmin) return;
   if (a !== "reset") window._rc = false;
   const s = state;
-  if (a === "prev") admin("admin_set_state", { p_q: Math.max(0, s.current_q - 1), p_open: s.is_open, p_reveal: false });
-  else if (a === "next") admin("admin_set_state", { p_q: Math.min(QS.length - 1, s.current_q + 1), p_open: true, p_reveal: false });
-  else if (a === "open") admin("admin_set_state", { p_q: s.current_q, p_open: !s.is_open, p_reveal: s.reveal });
-  else if (a === "reveal") admin("admin_set_state", { p_q: s.current_q, p_open: s.is_open, p_reveal: !s.reveal });
+  if (a === "prev") setS({ current_q: Math.max(0, s.current_q - 1), reveal: false, show_final: false });
+  else if (a === "next") setS({ current_q: Math.min(QS.length - 1, s.current_q + 1), is_open: true, reveal: false, show_final: false });
+  else if (a === "open") setS({ is_open: !s.is_open });
+  else if (a === "reveal") setS({ reveal: !s.reveal });
+  else if (a === "final") setS({ show_final: !s.show_final, is_open: false });
   else if (a === "reset") {
     if (!window._rc) { window._rc = true; render(); return; }
     window._rc = false; admin("admin_reset", {});
@@ -181,7 +248,7 @@ sb.channel("quiz")
   .on("postgres_changes", { event: "*", schema: "public", table: "quiz_state" }, loadState)
   .on("postgres_changes", { event: "*", schema: "public", table: "votes" }, soon)
   .subscribe();
-setInterval(loadState, 5000); // filet de sécurité si le Wi-Fi coupe le temps réel
+setInterval(loadState, 5000);
 </script>
 </body>
 </html>
